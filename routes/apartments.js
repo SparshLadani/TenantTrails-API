@@ -4,12 +4,12 @@ import { auth } from "./middleware.js";
 
 const router = Router();
 
-// GET /api/apartments the dashboard card list that fisplays all the apartments
+// GET /api/apartments — dashboard card list
 router.get("/", async (req, res) => {
     const [rows] = await pool.query(`
         SELECT a.*,
                ROUND(AVG(r.rating), 1) AS rating,
-               COUNT(r.id)             AS reviews
+               COUNT(r.id) AS reviewCount
         FROM apartments a
         LEFT JOIN reviews r ON r.apt_id = a.id
         GROUP BY a.id
@@ -17,17 +17,22 @@ router.get("/", async (req, res) => {
     res.json(rows);
 });
 
-// GET /api/apartments/:id shows one apartment + its reviews with author information
+// GET /api/apartments/:id — one apartment
 router.get("/:id", async (req, res) => {
     const { id } = req.params;
 
-    const [[apt]] = await pool.query(
-        "SELECT * FROM apartments WHERE id = ?", [id]
-    );
+    const [[apt]] = await pool.query(`
+        SELECT a.*, ROUND(AVG(r.rating), 1) AS rating, COUNT(r.id) AS reviewCount
+        FROM apartments a
+        LEFT JOIN reviews r ON r.apt_id = a.id
+        WHERE a.id = ?
+        GROUP BY a.id
+    `, [id]);
     if (!apt) return res.status(404).json({ error: "Not found" });
 
     const [reviews] = await pool.query(`
-        SELECT r.*, u.name AS author, u.initials
+        SELECT r.id, r.apt_id AS aptId, r.user_id AS userId,
+               r.rating, r.body, r.created AS date, u.name AS author
         FROM reviews r
         JOIN users u ON r.user_id = u.id
         WHERE r.apt_id = ?
@@ -37,8 +42,21 @@ router.get("/:id", async (req, res) => {
     res.json({ ...apt, reviews });
 });
 
-// POST /api/apartments/:id/reviews : using this api endpoint
-// a user can add a review (must be logged in ofc, which is checked by verifying the JWT!)
+// GET /api/apartments/:id/reviews — reviews for one apartment
+router.get("/:id/reviews", async (req, res) => {
+    const { id } = req.params;
+    const [reviews] = await pool.query(`
+        SELECT r.id, r.apt_id AS aptId, r.user_id AS userId,
+               r.rating, r.body, r.created AS date, u.name AS author
+        FROM reviews r
+        JOIN users u ON r.user_id = u.id
+        WHERE r.apt_id = ?
+        ORDER BY r.created DESC
+    `, [id]);
+    res.json(reviews);
+});
+
+// POST /api/apartments/:id/reviews — add a review
 router.post("/:id/reviews", auth, async (req, res) => {
     const { id } = req.params;
     const { rating, body } = req.body;
@@ -52,11 +70,44 @@ router.post("/:id/reviews", auth, async (req, res) => {
     res.status(201).json({ id: result.insertId });
 });
 
-// POST /api/reviews/:id/comments : using this
-// api ednpoint a user can add a comment to a review 
-// (must be logged in ofc, which is checked by verifying the JWT!)
+// PATCH /api/apartments/:id/image — save a Cloudinary URL to an apartment
+router.patch("/:id/image", auth, async (req, res) => {
+    const { image } = req.body;
+    await pool.query("UPDATE apartments SET image = ? WHERE id = ?", [image, req.params.id]);
+    res.json({ ok: true });
+});
+
+// PUT /api/apartments/reviews/:id — edit a review (owner only)
+router.put("/reviews/:id", auth, async (req, res) => {
+    const [[review]] = await pool.query(
+        "SELECT user_id FROM reviews WHERE id = ?", [req.params.id]
+    );
+    if (!review) return res.status(404).json({ error: "Not found" });
+    if (review.user_id !== req.user.id) return res.status(403).json({ error: "Not your review" });
+
+    const { rating, body } = req.body;
+    await pool.query(
+        "UPDATE reviews SET rating = ?, body = ? WHERE id = ?",
+        [rating, body, req.params.id]
+    );
+    res.json({ ok: true });
+});
+
+// DELETE /api/apartments/reviews/:id — delete a review (owner only)
+router.delete("/reviews/:id", auth, async (req, res) => {
+    const [[review]] = await pool.query(
+        "SELECT user_id FROM reviews WHERE id = ?", [req.params.id]
+    );
+    if (!review) return res.status(404).json({ error: "Not found" });
+    if (review.user_id !== req.user.id) return res.status(403).json({ error: "Not your review" });
+
+    await pool.query("DELETE FROM reviews WHERE id = ?", [req.params.id]);
+    res.json({ ok: true });
+});
+
+// POST /api/apartments/reviews/:id/comments — add a comment
 router.post("/reviews/:id/comments", auth, async (req, res) => {
-    const { id } = req.params;  // review id
+    const { id } = req.params;
     const { body } = req.body;
     const user_id = req.user.id;
 

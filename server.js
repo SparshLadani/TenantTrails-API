@@ -1,5 +1,6 @@
 import express from "express";
 import cors from "cors";
+import cookieParser from "cookie-parser";
 import "dotenv/config";
 import authRoutes from "./routes/auth.js";
 import apartmentRoutes from "./routes/apartments.js";
@@ -7,8 +8,12 @@ import uploadRoutes from "./routes/upload.js";
 
 const app = express();
 
-app.use(cors());
+app.use(cors({
+    origin: "http://localhost:5173",
+    credentials: true,
+}));
 app.use(express.json());
+app.use(cookieParser());
 
 app.get("/api/health", (req, res) => {
     res.json({ status: "ok" });
